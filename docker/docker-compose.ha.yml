@@ -1,0 +1,188 @@
+version: '3.8'
+
+# NPO High-Availability deployment
+# Two NPO nodes with Redis zone-sync and keepalived VIP failover.
+#
+# Usage:
+#   docker compose -f docker/docker-compose.ha.yml up --build
+#
+# The Virtual IP (10.0.0.100) floats between npo-primary and npo-secondary.
+# Clients should connect to http://10.0.0.100 for transparent failover.
+
+services:
+  # ---------------------------------------------------------------
+  # Redis -- shared backend for zone sync between NPO nodes
+  # ---------------------------------------------------------------
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "60", "1", "--loglevel", "warning"]
+    volumes:
+      - redis-data:/data
+    expose:
+      - "6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+    networks:
+      ha_net:
+        ipv4_address: 10.0.0.10
+
+  # ---------------------------------------------------------------
+  # NPO Primary Node
+  # ---------------------------------------------------------------
+  npo-primary:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    environment:
+      NPO_HA_ENABLED: "true"
+      NPO_HA_ROLE: "primary"
+      NPO_NODE_ID: "npo-primary"
+      NPO_REDIS_HOST: "10.0.0.10"
+      NPO_REDIS_PORT: "6379"
+      NPO_SYNC_INTERVAL: "2"
+    depends_on:
+      redis:
+        condition: service_healthy
+      backend1:
+        condition: service_started
+      backend2:
+        condition: service_started
+      backend3:
+        condition: service_started
+    volumes:
+      - npo-primary-state:/var/lib/npo
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:8080/ha/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+    cap_add:
+      - NET_ADMIN
+    networks:
+      ha_net:
+        ipv4_address: 10.0.0.11
+
+  # ---------------------------------------------------------------
+  # NPO Secondary Node
+  # ---------------------------------------------------------------
+  npo-secondary:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    environment:
+      NPO_HA_ENABLED: "true"
+      NPO_HA_ROLE: "backup"
+      NPO_NODE_ID: "npo-secondary"
+      NPO_REDIS_HOST: "10.0.0.10"
+      NPO_REDIS_PORT: "6379"
+      NPO_SYNC_INTERVAL: "2"
+    depends_on:
+      redis:
+        condition: service_healthy
+      backend1:
+        condition: service_started
+      backend2:
+        condition: service_started
+      backend3:
+        condition: service_started
+    volumes:
+      - npo-secondary-state:/var/lib/npo
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:8080/ha/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+    cap_add:
+      - NET_ADMIN
+    networks:
+      ha_net:
+        ipv4_address: 10.0.0.12
+
+  # ---------------------------------------------------------------
+  # Keepalived -- Primary
+  # ---------------------------------------------------------------
+  keepalived-primary:
+    image: osixia/keepalived:2.0.20
+    environment:
+      KEEPALIVED_PRIORITY: "101"
+      KEEPALIVED_VIRTUAL_IPS: "10.0.0.100"
+      KEEPALIVED_INTERFACE: "eth0"
+    volumes:
+      - ./keepalived.conf:/container/service/keepalived/assets/keepalived.conf:ro
+    cap_add:
+      - NET_ADMIN
+      - NET_BROADCAST
+      - NET_RAW
+    network_mode: "service:npo-primary"
+    depends_on:
+      npo-primary:
+        condition: service_healthy
+
+  # ---------------------------------------------------------------
+  # Keepalived -- Secondary
+  # ---------------------------------------------------------------
+  keepalived-secondary:
+    image: osixia/keepalived:2.0.20
+    environment:
+      KEEPALIVED_PRIORITY: "100"
+      KEEPALIVED_VIRTUAL_IPS: "10.0.0.100"
+      KEEPALIVED_INTERFACE: "eth0"
+    volumes:
+      - ./keepalived.conf:/container/service/keepalived/assets/keepalived.conf:ro
+    cap_add:
+      - NET_ADMIN
+      - NET_BROADCAST
+      - NET_RAW
+    network_mode: "service:npo-secondary"
+    depends_on:
+      npo-secondary:
+        condition: service_healthy
+
+  # ---------------------------------------------------------------
+  # Backend servers (example targets for upstream groups)
+  # ---------------------------------------------------------------
+  backend1:
+    image: nginx:alpine
+    volumes:
+      - ./backend-health.conf:/etc/nginx/conf.d/health.conf:ro
+    expose:
+      - "80"
+    networks:
+      ha_net:
+        ipv4_address: 10.0.0.21
+
+  backend2:
+    image: nginx:alpine
+    volumes:
+      - ./backend-health.conf:/etc/nginx/conf.d/health.conf:ro
+    expose:
+      - "80"
+    networks:
+      ha_net:
+        ipv4_address: 10.0.0.22
+
+  backend3:
+    image: nginx:alpine
+    volumes:
+      - ./backend-health.conf:/etc/nginx/conf.d/health.conf:ro
+    expose:
+      - "80"
+    networks:
+      ha_net:
+        ipv4_address: 10.0.0.23
+
+volumes:
+  redis-data:
+  npo-primary-state:
+  npo-secondary-state:
+
+networks:
+  ha_net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 10.0.0.0/24
+          gateway: 10.0.0.1

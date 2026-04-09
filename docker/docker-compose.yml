@@ -1,0 +1,47 @@
+version: '3.8'
+
+services:
+  # NPO - OpenResty + Control Plane
+  npo:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    ports:
+      - "80:80"        # Main proxy
+      - "8180:8080"    # Control plane API
+    volumes:
+      - npo-state:/var/lib/npo
+    depends_on:
+      - backend1
+      - backend2
+      - backend3
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/api/v1/status"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+
+  # Example backend servers for testing
+  backend1:
+    image: nginx:alpine
+    volumes:
+      - ./backend-health.conf:/etc/nginx/conf.d/health.conf:ro
+    expose:
+      - "80"
+
+  backend2:
+    image: nginx:alpine
+    volumes:
+      - ./backend-health.conf:/etc/nginx/conf.d/health.conf:ro
+    expose:
+      - "80"
+
+  backend3:
+    image: nginx:alpine
+    volumes:
+      - ./backend-health.conf:/etc/nginx/conf.d/health.conf:ro
+    expose:
+      - "80"
+
+volumes:
+  npo-state:
